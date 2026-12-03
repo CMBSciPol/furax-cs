@@ -38,8 +38,6 @@ import numpy as np
 from furax import HomothetyOperator
 from furax.obs import negative_log_likelihood, sky_signal
 from furax.obs.stokes import Stokes
-from jax_healpy.clustering import get_cutout_from_mask
-
 from furax_cs import (
     generate_noise_operator,
     get_instrument,
@@ -53,6 +51,7 @@ from furax_cs import (
 )
 from furax_cs.linear_solver import LINEAR_SOLVER_CHOICES, linear_solver_config
 from furax_cs.r_analysis.revision import Run, group_spectra, n_patches, residual_r
+from jax_healpy.clustering import get_cutout_from_mask
 
 jax.config.update("jax_enable_x64", True)
 
@@ -70,7 +69,9 @@ def log(msg: str) -> None:
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     p.add_argument("-n", "--nside", type=int, default=64)
     p.add_argument("-ns", "--noise-sim", type=int, default=40)
     p.add_argument("-nr", "--noise-ratio", type=float, default=1.0)
@@ -90,18 +91,31 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--linear-solver", type=str, default="block", choices=LINEAR_SOLVER_CHOICES)
     p.add_argument("--syst-solver", type=str, default="optax_lbfgs")
     p.add_argument("--syst-max-iter", type=int, default=2000)
-    p.add_argument("--vmap-batch", type=int, default=None,
-                   help="Noise realisations per vmap call (default: all at once). 1 runs one jitted "
-                        "fit per realisation in a loop, as kmeans-model does.")
+    p.add_argument(
+        "--vmap-batch",
+        type=int,
+        default=None,
+        help="Noise realisations per vmap call (default: all at once). 1 runs one jitted "
+        "fit per realisation in a loop, as kmeans-model does.",
+    )
     p.add_argument("--chunk-index", type=int, default=int(os.environ.get("SLURM_ARRAY_TASK_ID", 0)))
     p.add_argument("--n-chunks", type=int, default=1)
     p.add_argument("--flush-every", type=int, default=5)
     p.add_argument("--max-configs", type=int, default=None, help="Stop after this many (trials).")
-    p.add_argument("--save-runs", type=str, nargs="*", default=None,
-                   help="Write full run folders for these configurations, given as BD,TD,BS.")
-    p.add_argument("--save-best-from", type=str, default=None,
-                   help="grid_select.json of `revision-analysis grid-select`: write the run folder "
-                        "of the optimum of this region.")
+    p.add_argument(
+        "--save-runs",
+        type=str,
+        nargs="*",
+        default=None,
+        help="Write full run folders for these configurations, given as BD,TD,BS.",
+    )
+    p.add_argument(
+        "--save-best-from",
+        type=str,
+        default=None,
+        help="grid_select.json of `revision-analysis grid-select`: write the run folder "
+        "of the optimum of this region.",
+    )
     p.add_argument("-o", "--output", type=str, required=True)
     return p.parse_args()
 
@@ -140,12 +154,18 @@ class Evaluator:
         self.start = dict(zip(PARAMS, args.starting_params))
         self.sized = None
 
-        self.nll = partial(negative_log_likelihood, dust_nu0=DUST_NU0, synchrotron_nu0=SYNC_NU0,
-                           analytical_gradient=True)
+        self.nll = partial(
+            negative_log_likelihood,
+            dust_nu0=DUST_NU0,
+            synchrotron_nu0=SYNC_NU0,
+            analytical_gradient=True,
+        )
         self.signal = partial(sky_signal, dust_nu0=DUST_NU0, synchrotron_nu0=SYNC_NU0)
         self.options = {"verbose_print": False, "cooldown": args.cooldown}
 
-        self.syst = jax.jit(self._syst)  # sized by the pixel count, the same for every configuration
+        self.syst = jax.jit(
+            self._syst
+        )  # sized by the pixel count, the same for every configuration
 
     def _size_for(self, bd: int, td: int, bs: int) -> None:
         """Size the parameter vectors and the K-means of one configuration to its own counts.
@@ -171,17 +191,34 @@ class Evaluator:
 
     def _clusters(self, bd, td, bs):
         n_regions = {"beta_dust_patches": bd, "temp_dust_patches": td, "beta_pl_patches": bs}
-        return kmeans_clusters(jax.random.key(0), self.mask, self.indices, n_regions, self.max_patches)
+        return kmeans_clusters(
+            jax.random.key(0), self.mask, self.indices, n_regions, self.max_patches
+        )
 
     def _single_run(self, clusters, seed):
         a = self.args
         noised_d, N, _ = generate_noise_operator(
-            jax.random.PRNGKey(seed), a.noise_ratio, self.indices, a.nside, self.masked_d, self.instrument
+            jax.random.PRNGKey(seed),
+            a.noise_ratio,
+            self.indices,
+            a.nside,
+            self.masked_d,
+            self.instrument,
         )
         params, state = minimize(
-            fn=self.nll, init_params=self.guess, solver_name=a.solver, max_iter=a.max_iter,
-            atol=a.atol, rtol=a.rtol, lower_bound=self.lower, upper_bound=self.upper,
-            precondition=False, options=self.options, nu=self.nu, N=N, d=noised_d,
+            fn=self.nll,
+            init_params=self.guess,
+            solver_name=a.solver,
+            max_iter=a.max_iter,
+            atol=a.atol,
+            rtol=a.rtol,
+            lower_bound=self.lower,
+            upper_bound=self.upper,
+            precondition=False,
+            options=self.options,
+            nu=self.nu,
+            N=N,
+            d=noised_d,
             patch_indices=clusters,
         )
         cmb = self.signal(params, nu=self.nu, d=noised_d, N=N, patch_indices=clusters)["cmb"]
@@ -204,11 +241,17 @@ class Evaluator:
         params, _ = minimize(
             fn=self.nll,
             init_params={p: full(SYST_START[p], size[p]) for p in PARAMS},
-            solver_name=self.args.syst_solver, max_iter=self.args.syst_max_iter,
-            atol=1e-15, rtol=1e-15,
+            solver_name=self.args.syst_solver,
+            max_iter=self.args.syst_max_iter,
+            atol=1e-15,
+            rtol=1e-15,
             lower_bound={p: full(SYST_LOWER[p], size[p]) for p in PARAMS},
             upper_bound={p: full(SYST_UPPER[p], size[p]) for p in PARAMS},
-            precondition=True, nu=self.nu, N=N, d=d, patch_indices=clusters,
+            precondition=True,
+            nu=self.nu,
+            N=N,
+            d=d,
+            patch_indices=clusters,
         )
         cmb = self.signal(params, nu=self.nu, d=d, N=N, patch_indices=clusters)["cmb"]
         return jnp.stack([cmb.q, cmb.u])
@@ -217,16 +260,25 @@ class Evaluator:
         a = self.args
         t0 = time.perf_counter()
         self._size_for(bd, td, bs)
-        clusters = self.clusters(jnp.int64(min(bd, self.npix)), jnp.int64(min(td, self.npix)),
-                                 jnp.int64(min(bs, self.npix)))
+        clusters = self.clusters(
+            jnp.int64(min(bd, self.npix)),
+            jnp.int64(min(td, self.npix)),
+            jnp.int64(min(bs, self.npix)),
+        )
         seeds = np.arange(a.seed_start, a.seed_start + a.noise_sim)
         batch = a.vmap_batch or seeds.size
         if batch == 1:  # one compiled single-realisation fit, called per seed
-            parts = [jax.tree.map(lambda x: np.asarray(x)[np.newaxis],
-                                  self.fit_single(clusters, jnp.int64(seed))) for seed in seeds]
+            parts = [
+                jax.tree.map(
+                    lambda x: np.asarray(x)[np.newaxis], self.fit_single(clusters, jnp.int64(seed))
+                )
+                for seed in seeds
+            ]
         else:
-            parts = [self.fit_batch(clusters, jnp.asarray(seeds[i : i + batch]))
-                     for i in range(0, seeds.size, batch)]
+            parts = [
+                self.fit_batch(clusters, jnp.asarray(seeds[i : i + batch]))
+                for i in range(0, seeds.size, batch)
+            ]
         res = jax.tree.map(lambda *x: np.concatenate([np.asarray(v) for v in x]), *parts)
         t_fit = time.perf_counter() - t0
         wd = np.asarray(self.syst(clusters))
@@ -239,9 +291,17 @@ class Evaluator:
 
     def run_object(self, res: dict) -> Run:
         cmb_true = np.stack([np.asarray(self.masked_cmb.q), np.asarray(self.masked_cmb.u)])
-        return Run(folder=Path("."), mask=np.asarray(self.mask).astype(bool),
-                   indices=np.asarray(self.indices), cmb_recon=res["CMB_O"], cmb_true=cmb_true,
-                   wd=res["W_D_FG_0"], value=res["value"], patches=res["patches"], seeds=res["seeds"])
+        return Run(
+            folder=Path("."),
+            mask=np.asarray(self.mask).astype(bool),
+            indices=np.asarray(self.indices),
+            cmb_recon=res["CMB_O"],
+            cmb_true=cmb_true,
+            wd=res["W_D_FG_0"],
+            value=res["value"],
+            patches=res["patches"],
+            seeds=res["seeds"],
+        )
 
 
 def write_rows(rows: list[dict], path: Path) -> None:
@@ -264,8 +324,10 @@ def read_rows(path: Path) -> list[dict]:
 def save_run_folder(ev: Evaluator, res: dict, folder: Path) -> None:
     """kmeans-model layout: arrays with a leading axis of 1, W_D_FG_0 last, as snap caches it."""
     folder.mkdir(parents=True, exist_ok=True)
-    out = {k: np.asarray(res[k])[np.newaxis] for k in
-           ("value", "CMB_O", "NLL", "beta_dust", "temp_dust", "beta_pl", "iter_num", "seeds")}
+    out = {
+        k: np.asarray(res[k])[np.newaxis]
+        for k in ("value", "CMB_O", "NLL", "beta_dust", "temp_dust", "beta_pl", "iter_num", "seeds")
+    }
     for k, v in res["patches"].items():
         out[k] = np.asarray(v)[np.newaxis]
     out["W_D_FG_0"] = res["W_D_FG_0"]
@@ -284,8 +346,10 @@ def main() -> None:
     region = sanitize_mask_name(args.mask)
     out_dir = Path(args.output) / f"kmeans_grid_{args.tag}_{region}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    log(f"kmeans-grid {args.tag} {region}: linear solver {args.linear_solver}, {args.noise_sim} seeds "
-        f"from {args.seed_start}, devices {jax.devices()}")
+    log(
+        f"kmeans-grid {args.tag} {region}: linear solver {args.linear_solver}, {args.noise_sim} seeds "
+        f"from {args.seed_start}, devices {jax.devices()}"
+    )
 
     with linear_solver_config(args.linear_solver):
         ev = Evaluator(args)
@@ -307,19 +371,25 @@ def main() -> None:
                 res = ev.evaluate(bd, td, bs)
                 save_run_folder(ev, res, folder)
                 post = residual_r(group_spectra([ev.run_object(res)], args.nside), args.nside)
-                log(f"{folder.name}: r̂ = {post['r_best']:.3e} +{post['sigma_pos']:.3e}, "
-                    f"fit {res['t_fit']:.0f} s, iterations mean {res['iter_num'].mean():.0f}")
+                log(
+                    f"{folder.name}: r̂ = {post['r_best']:.3e} +{post['sigma_pos']:.3e}, "
+                    f"fit {res['t_fit']:.0f} s, iterations mean {res['iter_num'].mean():.0f}"
+                )
             return
 
-        configs = grid_configs(args)[chunk_slice(len(grid_configs(args)), args.chunk_index, args.n_chunks)]
+        configs = grid_configs(args)[
+            chunk_slice(len(grid_configs(args)), args.chunk_index, args.n_chunks)
+        ]
         path = out_dir / f"chunk_{args.chunk_index:04d}.parquet"
         rows = read_rows(path)
         done = {(r["bd"], r["td"], r["bs"]) for r in rows}
         todo = [c for c in configs if c not in done]
         if args.max_configs is not None:
             todo = todo[: args.max_configs]
-        log(f"chunk {args.chunk_index}/{args.n_chunks}: {len(configs)} configurations, "
-            f"{len(done)} done, {len(todo)} to run")
+        log(
+            f"chunk {args.chunk_index}/{args.n_chunks}: {len(configs)} configurations, "
+            f"{len(done)} done, {len(todo)} to run"
+        )
         t_start = time.perf_counter()
         for i, (bd, td, bs) in enumerate(todo, start=1):
             res = ev.evaluate(bd, td, bs)
@@ -327,27 +397,43 @@ def main() -> None:
             post = residual_r(spec, args.nside)
             fine = residual_r(spec, args.nside, n_points=10001)  # same range, step 1e-6
             it = np.asarray(res["iter_num"])
-            rows.append({
-                "region": region, "tag": args.tag, "bd": bd, "td": td, "bs": bs,
-                "bd_eff": n_patches(res["patches"]["beta_dust_patches"]),
-                "td_eff": n_patches(res["patches"]["temp_dust_patches"]),
-                "bs_eff": n_patches(res["patches"]["beta_pl_patches"]),
-                "r_best": post["r_best"], "sigma_neg": post["sigma_neg"], "sigma_pos": post["sigma_pos"],
-                "likelihood_edge": post["edge"],
-                "fine_r_best": fine["r_best"], "fine_sigma_neg": fine["sigma_neg"],
-                "fine_sigma_pos": fine["sigma_pos"],
-                "cl_syst": spec.cl_syst.tolist(), "cl_stat": spec.cl_stat.tolist(),
-                "cl_total": spec.cl_total.tolist(),
-                "variance_mean": float(np.mean(res["value"])), "nll_mean": float(np.mean(res["NLL"])),
-                "iter_mean": float(it.mean()), "iter_max": int(it.max()),
-                "n_at_max_iter": int((it >= args.max_iter).sum()),
-                "seed_start": args.seed_start, "n_seeds": args.noise_sim,
-                "t_fit": res["t_fit"], "t_total": res["t_total"],
-            })
+            rows.append(
+                {
+                    "region": region,
+                    "tag": args.tag,
+                    "bd": bd,
+                    "td": td,
+                    "bs": bs,
+                    "bd_eff": n_patches(res["patches"]["beta_dust_patches"]),
+                    "td_eff": n_patches(res["patches"]["temp_dust_patches"]),
+                    "bs_eff": n_patches(res["patches"]["beta_pl_patches"]),
+                    "r_best": post["r_best"],
+                    "sigma_neg": post["sigma_neg"],
+                    "sigma_pos": post["sigma_pos"],
+                    "likelihood_edge": post["edge"],
+                    "fine_r_best": fine["r_best"],
+                    "fine_sigma_neg": fine["sigma_neg"],
+                    "fine_sigma_pos": fine["sigma_pos"],
+                    "cl_syst": spec.cl_syst.tolist(),
+                    "cl_stat": spec.cl_stat.tolist(),
+                    "cl_total": spec.cl_total.tolist(),
+                    "variance_mean": float(np.mean(res["value"])),
+                    "nll_mean": float(np.mean(res["NLL"])),
+                    "iter_mean": float(it.mean()),
+                    "iter_max": int(it.max()),
+                    "n_at_max_iter": int((it >= args.max_iter).sum()),
+                    "seed_start": args.seed_start,
+                    "n_seeds": args.noise_sim,
+                    "t_fit": res["t_fit"],
+                    "t_total": res["t_total"],
+                }
+            )
             elapsed = time.perf_counter() - t_start
-            log(f"{region} chunk {args.chunk_index}: {i}/{len(todo)} BD{bd} TD{td} BS{bs}: "
+            log(
+                f"{region} chunk {args.chunk_index}: {i}/{len(todo)} BD{bd} TD{td} BS{bs}: "
                 f"r̂+σ = {post['r_best'] + post['sigma_pos']:.3e}, fit {res['t_fit']:.0f} s, "
-                f"iter {it.mean():.0f}/{it.max()}, eta {elapsed / i * (len(todo) - i) / 60:.0f} min")
+                f"iter {it.mean():.0f}/{it.max()}, eta {elapsed / i * (len(todo) - i) / 60:.0f} min"
+            )
             if i % args.flush_every == 0 or i == len(todo):
                 write_rows(rows, path)
         if rows:

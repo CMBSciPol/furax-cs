@@ -20,7 +20,12 @@ from pathlib import Path
 import healpy as hp
 import numpy as np
 
-from .r_estimate import _get_camb_templates, _log_likelihood, camb_bb_templates_full, posterior_summary
+from .r_estimate import (
+    _get_camb_templates,
+    _log_likelihood,
+    camb_bb_templates_full,
+    posterior_summary,
+)
 
 HF_REPO = "ASKabalan/furax-cs-results"
 UNSEEN = hp.UNSEEN
@@ -52,8 +57,15 @@ def hf_root(repo: str = HF_REPO, allow_patterns=HF_ALLOW, ignore_patterns=HF_IGN
     """
     from huggingface_hub import snapshot_download
 
-    return Path(snapshot_download(repo, repo_type="dataset", local_files_only=True,
-                                  allow_patterns=allow_patterns, ignore_patterns=ignore_patterns))
+    return Path(
+        snapshot_download(
+            repo,
+            repo_type="dataset",
+            local_files_only=True,
+            allow_patterns=allow_patterns,
+            ignore_patterns=ignore_patterns,
+        )
+    )
 
 
 def hf_raw_results(root: Path | None = None) -> Path:
@@ -258,9 +270,7 @@ def r_posterior(
     if transfer is not None:
         cl_r1, cl_lens = cl_r1 * transfer[0], cl_lens * transfer[1]
     r_grid = np.linspace(r_min, r_max, n_points)
-    logL = _log_likelihood(
-        r_grid, ell, cl_obs, cl_r1, cl_lens, np.maximum(cl_noise, 0.0), f_sky
-    )
+    logL = _log_likelihood(r_grid, ell, cl_obs, cl_r1, cl_lens, np.maximum(cl_noise, 0.0), f_sky)
     r_best, s_neg, s_pos, r_fin, L = posterior_summary(r_grid, logL)
     edge = float(max(L[0], L[-1]))
     return {
@@ -306,7 +316,9 @@ def b_only_cmb(nside: int, r: float, seed: int, lensing: bool = True) -> np.ndar
     return np.asarray(hp.alm2map(alm, nside, lmax=lmax, pixwin=False))
 
 
-def mask_transfer(mask: np.ndarray, nside: int, n_real: int, seed_offset: int) -> tuple[np.ndarray, np.ndarray]:
+def mask_transfer(
+    mask: np.ndarray, nside: int, n_real: int, seed_offset: int
+) -> tuple[np.ndarray, np.ndarray]:
     """Mean B-power transfer of a mask for the f_sky estimator, for each CMB template.
 
     T_X(ell) = < anafast(masked map)_BB / f_sky > / C_X(ell), averaged over `n_real`

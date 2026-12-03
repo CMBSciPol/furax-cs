@@ -35,7 +35,6 @@ from .revision import (
 )
 
 
-
 def _log(msg: str) -> None:
     import time
 
@@ -128,8 +127,14 @@ def coupled_cross(setup: MaskSetup, f1, f2) -> np.ndarray:
     return x + x[[0, 2, 1, 3]]
 
 
-def bandpower_posterior(setup: MaskSetup, coupled_obs: np.ndarray, stat_b: np.ndarray,
-                        coupled_res: np.ndarray, r_grid: np.ndarray, r_fid: float | None = None) -> dict:
+def bandpower_posterior(
+    setup: MaskSetup,
+    coupled_obs: np.ndarray,
+    stat_b: np.ndarray,
+    coupled_res: np.ndarray,
+    r_grid: np.ndarray,
+    r_fid: float | None = None,
+) -> dict:
     """Gaussian bandpower likelihood on r for observed maps that contain the CMB B modes.
 
     Observed: decoupled BB of the coupled spectra; model: r B[C_r1] + B[C_lens] + stat_b.
@@ -148,8 +153,14 @@ def bandpower_posterior(setup: MaskSetup, coupled_obs: np.ndarray, stat_b: np.nd
         r0 = post(setup.covariance_bb(coupled_res, 0.0))[0]
         r_fid = max(r0, 0.0)
     r_best, s_neg, s_pos, r_fin, L = post(setup.covariance_bb(coupled_res, r_fid))
-    return {"r_best": r_best, "sigma_neg": s_neg, "sigma_pos": s_pos, "r_grid": r_fin, "L": L,
-            "edge": float(max(L[0], L[-1]))}
+    return {
+        "r_best": r_best,
+        "sigma_neg": s_neg,
+        "sigma_pos": s_pos,
+        "r_grid": r_fin,
+        "L": L,
+        "edge": float(max(L[0], L[-1])),
+    }
 
 
 def namaster_r(setup: MaskSetup, runs, nside: int, r_grid: np.ndarray) -> dict:
@@ -170,8 +181,9 @@ def namaster_r(setup: MaskSetup, runs, nside: int, r_grid: np.ndarray) -> dict:
     d = obs[None] - model
     logL = -0.5 * np.einsum("ri,ij,rj->r", d, icov, d)
     r_best, s_neg, s_pos, _, _ = posterior_summary(r_grid, logL)
-    fsky_post = residual_r(spec, nside, r_min=float(r_grid[0]), r_max=float(r_grid[-1]),
-                           n_points=r_grid.size)
+    fsky_post = residual_r(
+        spec, nside, r_min=float(r_grid[0]), r_max=float(r_grid[-1]), n_points=r_grid.size
+    )
     return {
         "namaster": {"r_best": r_best, "sigma_neg": s_neg, "sigma_pos": s_pos},
         "fsky": {k: fsky_post[k] for k in ("r_best", "sigma_neg", "sigma_pos")},
@@ -223,17 +235,30 @@ def run_namaster_check(args) -> None:
                     continue
                 run = load_run(folder)
                 res = namaster_r(setup_for(run.mask), [run], nside, r_grid)
-                rows.append({"group": f"{sweep}/{region}", "sweep": sweep, "param": param,
-                             "region": region, "name": folder.name,
-                             "k": n_patches(run.patches[f"{param}_patches"]), **res})
+                rows.append(
+                    {
+                        "group": f"{sweep}/{region}",
+                        "sweep": sweep,
+                        "param": param,
+                        "region": region,
+                        "name": folder.name,
+                        "k": n_patches(run.patches[f"{param}_patches"]),
+                        **res,
+                    }
+                )
                 save_ckpt()
-                _log(f"{folder.name}: f_sky r+σ {res['fsky']['r_best'] + res['fsky']['sigma_pos']:.3e}, "
-                     f"NaMaster r+σ {res['namaster']['r_best'] + res['namaster']['sigma_pos']:.3e}")
+                _log(
+                    f"{folder.name}: f_sky r+σ {res['fsky']['r_best'] + res['fsky']['sigma_pos']:.3e}, "
+                    f"NaMaster r+σ {res['namaster']['r_best'] + res['namaster']['sigma_pos']:.3e}"
+                )
 
     # multi-resolution and selected configurations, per region and combined over the regions
     for extra in args.extra_dirs:
-        folders = sorted(p for p in resolve(extra).iterdir()
-                         if "ptep2" not in p.name and (p / "results.npz").exists())
+        folders = sorted(
+            p
+            for p in resolve(extra).iterdir()
+            if "ptep2" not in p.name and (p / "results.npz").exists()
+        )
         runs = [load_run(f) for f in folders]
         for run in runs:
             if run.folder.name in done:
@@ -247,8 +272,10 @@ def run_namaster_check(args) -> None:
         res = namaster_r(setup_for(combined_mask), runs, nside, r_grid)
         rows.append({"group": Path(extra).name, "name": f"{Path(extra).name}_COMBINED", **res})
         save_ckpt()
-        _log(f"{Path(extra).name} combined: f_sky r+σ {res['fsky']['r_best'] + res['fsky']['sigma_pos']:.3e}, "
-             f"NaMaster r+σ {res['namaster']['r_best'] + res['namaster']['sigma_pos']:.3e}")
+        _log(
+            f"{Path(extra).name} combined: f_sky r+σ {res['fsky']['r_best'] + res['fsky']['sigma_pos']:.3e}, "
+            f"NaMaster r+σ {res['namaster']['r_best'] + res['namaster']['sigma_pos']:.3e}"
+        )
 
     # rankings along each sweep
     ranking = {}
@@ -257,12 +284,28 @@ def run_namaster_check(args) -> None:
         a = [r["fsky"]["r_best"] + r["fsky"]["sigma_pos"] for r in sub]
         b = [r["namaster"]["r_best"] + r["namaster"]["sigma_pos"] for r in sub]
         rho = spearmanr(a, b).statistic if len(sub) > 2 else float("nan")
-        ranking[group] = {"spearman": float(rho),
-                          "argmin_fsky": int(sub[int(np.argmin(a))]["k"]),
-                          "argmin_namaster": int(sub[int(np.argmin(b))]["k"])}
-        _log(f"{group}: Spearman {rho:.3f}, argmin f_sky {ranking[group]['argmin_fsky']}, "
-             f"NaMaster {ranking[group]['argmin_namaster']}")
+        ranking[group] = {
+            "spearman": float(rho),
+            "argmin_fsky": int(sub[int(np.argmin(a))]["k"]),
+            "argmin_namaster": int(sub[int(np.argmin(b))]["k"]),
+        }
+        _log(
+            f"{group}: Spearman {rho:.3f}, argmin f_sky {ranking[group]['argmin_fsky']}, "
+            f"NaMaster {ranking[group]['argmin_namaster']}"
+        )
     (out / "namaster_check.json").write_text(
-        json.dumps({"settings": {"nlb": args.nlb, "aposize": args.aposize, "apotype": args.apotype,
-                                 "purify_b": bool(args.purify_b)},
-                    "ranking": ranking, "rows": rows}, indent=2, default=float))
+        json.dumps(
+            {
+                "settings": {
+                    "nlb": args.nlb,
+                    "aposize": args.aposize,
+                    "apotype": args.apotype,
+                    "purify_b": bool(args.purify_b),
+                },
+                "ranking": ranking,
+                "rows": rows,
+            },
+            indent=2,
+            default=float,
+        )
+    )
