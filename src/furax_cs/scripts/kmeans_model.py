@@ -65,7 +65,6 @@ import jax.numpy as jnp
 import jax.random
 import lineax as lx
 import numpy as np
-from furax import Config
 from furax.obs import (
     negative_log_likelihood,
     sky_signal,
@@ -83,6 +82,7 @@ from furax_cs import (
     minimize,
     sanitize_mask_name,
 )
+from furax_cs.linear_solver import LINEAR_SOLVER_CHOICES, linear_solver_config
 from furax_cs.logging_utils import info, success
 from jax_healpy.clustering import get_cutout_from_mask, normalize_by_first_occurrence
 
@@ -347,6 +347,14 @@ EXAMPLES:
         type=float,
         default=1e-16,
         help="Relative tolerance for optimizer convergence",
+    )
+    parser.add_argument(
+        "--linear-solver",
+        type=str,
+        default="cg",
+        choices=LINEAR_SOLVER_CHOICES,
+        help="Solver for (A^T N^-1 A) s = A^T N^-1 d: 'cg' (conjugate gradient, atol 1e-10, "
+        "rtol 1e-6) or 'block' (direct inversion of the per-pixel blocks).",
     )
     return parser.parse_args()
 
@@ -622,7 +630,10 @@ def main():
         results["beta_pl_patches"] = guess_clusters["beta_pl_patches"]
         return results
 
-    with Config(solver=lx.CG(atol=1e-10, rtol=1e-6, max_steps=1000)), jax.disable_jit(False):
+    solver_context = linear_solver_config(
+        args.linear_solver, cg=lx.CG(atol=1e-10, rtol=1e-6, max_steps=1000)
+    )
+    with solver_context, jax.disable_jit(False):
 
         def objective_function(T_d_patches, B_d_patches, B_s_patches):
             return compute_minimum_variance(

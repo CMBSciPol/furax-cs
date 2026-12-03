@@ -731,6 +731,7 @@ def run_snapshot(
     combine_kw: str | None = None,
     names: list[str] | None = None,
     max_size: int | None = None,
+    r_range: tuple[float, float, int] = (-0.005, 0.005, 1000),
 ) -> int:
     """Entry point for 'snap' subcommand.
 
@@ -812,6 +813,7 @@ def run_snapshot(
             solver_name,
             noise_selection=noise_selection,
             sky_tag=sky_tag,
+            r_range=r_range,
         )
         info(f"compute_all done in {time.perf_counter() - t0:.2f}s for {len(chunk)} groups")
 

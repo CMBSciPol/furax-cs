@@ -70,6 +70,14 @@ def parse_args() -> argparse.Namespace:
         "optimistix_bfgs_wolfe, optimistix_lbfgs_wolfe, optimistix_ncg_hs_wolfe, "
         "scipy_tnc, zoom (alias), backtrack (alias), adam",
     )
+    common_parser.add_argument(
+        "--linear-solver",
+        type=str,
+        default="cg",
+        choices=["cg", "block"],
+        help="Solver for (A^T N^-1 A) s = A^T N^-1 d in the systematics fit: 'cg' (furax "
+        "default conjugate gradient) or 'block' (direct inversion of the per-pixel blocks).",
+    )
 
     # 2. Main Parser
     parser = argparse.ArgumentParser(
@@ -155,6 +163,15 @@ ARGUMENT NOTES:
         type=int,
         default=None,
         help="Maximum number of entries per parquet file. Splits into numbered files if exceeded.",
+    )
+    parser_snap.add_argument(
+        "--r-grid",
+        type=float,
+        nargs=3,
+        default=[-0.005, 0.005, 1000],
+        metavar=("R_MIN", "R_MAX", "N_POINTS"),
+        help="Grid of r values of the likelihood on r: lower end, upper end, number of points "
+        "(default: -0.005 0.005 1000).",
     )
 
     # ==========================================

@@ -30,7 +30,7 @@ version = "0.2.0"
 
 [project.optional-dependencies]
 all = [
-  "furax-cs[plotting,dev,benchmarks,io,docs,scipy]"
+  "furax-cs[plotting,dev,benchmarks,io,docs,scipy,pseudocl]"
 ]
 benchmarks = ["jax-hpc-profiler>=v0.3.2"]
 dev = [
@@ -47,12 +47,14 @@ docs = [
   "sphinx-copybutton",
   "ipykernel"
 ]
-io = ["datasets", "Pillow"]
+io = ["datasets", "huggingface_hub", "Pillow"]
 plotting = [
   "matplotlib",
   "seaborn",
   "scienceplots"
 ]
+# NaMaster pseudo-C_ell likelihood (revision-analysis namaster-check)
+pseudocl = ["pymaster"]
 scipy = [
   "jax-cadre[scipy]>=0.2.0"
 ]
@@ -60,13 +62,16 @@ scipy = [
 [project.scripts]
 bench-bcp = "furax_cs.scripts.bench_bcp:main"
 bench-clusters = "furax_cs.scripts.bench_clusters:main"
+bench-tnc-adatopk = "furax_cs.scripts.bench_tnc_adatopk:main"
 compute-mr = "furax_cs.scripts.compute_mr:main"
 distributed-gridding = "furax_cs.scripts.distributed_gridding:main"
 fgbuster-model = "furax_cs.scripts.fgbuster_model:main"
 generate_data = "furax_cs.data.generate_maps:main"
+kmeans-grid = "furax_cs.scripts.kmeans_grid:main"
 kmeans-model = "furax_cs.scripts.kmeans_model:main"
 ptep-model = "furax_cs.scripts.ptep_model:main"
 r_analysis = "furax_cs.r_analysis.main:main"
+revision-analysis = "furax_cs.scripts.revision_analysis:main"
 
 [tool.pyright]
 exclude = ["**/node_modules", "**/__pycache__", ".git"]

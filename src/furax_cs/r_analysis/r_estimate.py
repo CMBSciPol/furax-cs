@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import warnings
 from typing import cast
 
@@ -36,6 +37,73 @@ def _log_likelihood(
     return -0.5 * f_sky * np.sum(term, axis=1)
 
 
+def camb_bb_templates_full(
+    lmax: int = 1024, source: str | None = None
+) -> tuple[Float[Array, " L"], Float[Array, " L"]]:
+    """BB templates C_ell for r = 1 and for lensing, for ell = 0 .. lmax, in muK^2.
+
+    These are the templates of the likelihood on r (see `_get_camb_templates`).
+
+    source "estimator" (default): CAMB with r = 1 and nt left to the inflation consistency
+    relation, which CAMB evaluates at r = 1 (nt = -r/8 (2 - ns - r/8), about -0.114).
+    source "injection": the spectra `generate_custom_cmb` draws the crN skies from
+    (`data.generate_maps.compute_Cl_from_camb`, nt = 0). The default is read from the
+    environment variable FURAX_CS_R_TEMPLATE (unset: "estimator").
+    """
+    source = source or os.environ.get("FURAX_CS_R_TEMPLATE", "estimator")
+    if source == "injection":
+        from ..data.generate_maps import compute_Cl_from_camb
+
+        n = max(lmax, 2000)  # the lmax of _get_template_spectra, so the spectra are identical
+        tens = np.asarray(compute_Cl_from_camb(r=1.0, which="tensor", lmax=n))[: lmax + 1, 2]
+        lens = np.asarray(compute_Cl_from_camb(r=0.0, which="total", lmax=n))[: lmax + 1, 2]
+        return tens, lens
+    if source != "estimator":
+        raise ValueError(f"FURAX_CS_R_TEMPLATE must be 'estimator' or 'injection', not {source!r}")
+    # Use same cosmology as generate_custom_cmb for consistency
+    pars = camb.CAMBparams()
+    pars.set_cosmology(H0=67.5, ombh2=0.022, omch2=0.122)
+    pars.InitPower.set_params(As=2e-9, ns=0.965, r=1)
+    pars.WantTensors = True
+    pars.set_for_lmax(lmax, lens_potential_accuracy=1)
+
+    results = camb.get_results(pars)
+    # Use raw_cl=True to get C_ell directly (not D_ell with ell(ell+1)/(2pi) factor)
+    powers = results.get_cmb_power_spectra(pars, CMB_unit="muK", lmax=lmax, raw_cl=True)
+    cl_bb_r1_full, cl_bb_total = powers["tensor"][:, 2], powers["total"][:, 2]
+    cl_bb_lens_full = cl_bb_total - cl_bb_r1_full
+    return cl_bb_r1_full, cl_bb_lens_full
+
+
+def posterior_summary(
+    r_grid: Float[Array, " R"], logL: Float[Array, " R"]
+) -> tuple[float, float, float, Float[Array, " R"], Float[Array, " R"]]:
+    """Maximum and 68% half-widths of a likelihood evaluated on a grid of r.
+
+    Grid points where the log-likelihood is not finite are dropped. r_best is the grid
+    maximum; sigma_pos (sigma_neg) is the distance from r_best to the point where the
+    normalised cumulative likelihood above (below) r_best reaches 0.68.
+
+    Returns:
+        (r_best, sigma_neg, sigma_pos, finite_r, L) with L normalised to a maximum of 1.
+    """
+    finite_logL = logL[np.isfinite(logL)]
+    finite_r = r_grid[np.isfinite(logL)]
+    L = np.exp(finite_logL - np.max(finite_logL))
+    r_best = float(finite_r[np.argmax(L)])
+
+    rs_pos, L_pos = finite_r[finite_r > r_best], L[finite_r > r_best]
+    rs_neg, L_neg = finite_r[finite_r < r_best], L[finite_r < r_best]
+    cum_pos = np.cumsum(L_pos) / np.sum(L_pos)
+    cum_neg = np.cumsum(L_neg[::-1]) / np.sum(L_neg)
+
+    sigma_pos = float(rs_pos[np.argmin(np.abs(cum_pos - 0.68))] - r_best if len(rs_pos) > 0 else 0)
+    sigma_neg = float(
+        r_best - rs_neg[::-1][np.argmin(np.abs(cum_neg - 0.68))] if len(rs_neg) > 0 else 0
+    )
+    return r_best, sigma_neg, sigma_pos, finite_r, L
+
+
 def _get_camb_templates(
     nside: int,
 ) -> tuple[Int[Array, " L"], Float[Array, " L"], Float[Array, " L"]]:
@@ -58,18 +126,7 @@ def _get_camb_templates(
         - cl_bb_r1: BB spectrum template for r=1
         - cl_bb_lens: lensing BB spectrum template
     """
-    # Use same cosmology as generate_custom_cmb for consistency
-    pars = camb.CAMBparams()
-    pars.set_cosmology(H0=67.5, ombh2=0.022, omch2=0.122)
-    pars.InitPower.set_params(As=2e-9, ns=0.965, r=1)
-    pars.WantTensors = True
-    pars.set_for_lmax(1024, lens_potential_accuracy=1)
-
-    results = camb.get_results(pars)
-    # Use raw_cl=True to get C_ell directly (not D_ell with ell(ell+1)/(2pi) factor)
-    powers = results.get_cmb_power_spectra(pars, CMB_unit="muK", lmax=1024, raw_cl=True)
-    cl_bb_r1_full, cl_bb_total = powers["tensor"][:, 2], powers["total"][:, 2]
-    cl_bb_lens_full = cl_bb_total - cl_bb_r1_full
+    cl_bb_r1_full, cl_bb_lens_full = camb_bb_templates_full()
 
     ell_min, ell_max = 2, nside * 2 + 2
     ell_range = np.arange(ell_min, ell_max)
@@ -87,6 +144,9 @@ def estimate_r(
     f_sky: float,
     is_cl_obs: bool = False,
     max_point: float = 0.005,
+    r_min: float | None = None,
+    r_max: float | None = None,
+    n_points: int = 1000,
 ) -> tuple[
     float,
     float,
@@ -110,6 +170,9 @@ def estimate_r(
         is_cl_obs: If True, input spectrum is observed (contains lensing).
             If False, input is residual and lensing is added internally. Defaults to False.
         max_point: Maximum absolute value for r grid. Defaults to 0.005.
+        r_min: Lower end of the r grid. Defaults to -max_point.
+        r_max: Upper end of the r grid. Defaults to max_point.
+        n_points: Number of points of the r grid. Defaults to 1000.
 
     Returns:
         A tuple containing:
@@ -132,23 +195,12 @@ def estimate_r(
     else:
         cl_obs = cl + cl_bb_lens  # Input is residual, add lensing
 
-    r_grid = np.linspace(-max_point, max_point, 1000)
+    r_grid = np.linspace(
+        -max_point if r_min is None else r_min, max_point if r_max is None else r_max, n_points
+    )
     print(f"cl_noise is {cl_noise}")
     logL = _log_likelihood(r_grid, ell_range, cl_obs, cl_bb_r1, cl_bb_lens, cl_noise, f_sky)
-    finite_logL = logL[np.isfinite(logL)]
-    finite_r = r_grid[np.isfinite(logL)]
-    L = np.exp(finite_logL - np.max(finite_logL))
-    r_best = float(finite_r[np.argmax(L)])
-
-    rs_pos, L_pos = finite_r[finite_r > r_best], L[finite_r > r_best]
-    rs_neg, L_neg = finite_r[finite_r < r_best], L[finite_r < r_best]
-    cum_pos = np.cumsum(L_pos) / np.sum(L_pos)
-    cum_neg = np.cumsum(L_neg[::-1]) / np.sum(L_neg)
-
-    sigma_pos = float(rs_pos[np.argmin(np.abs(cum_pos - 0.68))] - r_best if len(rs_pos) > 0 else 0)
-    sigma_neg = float(
-        r_best - rs_neg[::-1][np.argmin(np.abs(cum_neg - 0.68))] if len(rs_neg) > 0 else 0
-    )
+    r_best, sigma_neg, sigma_pos, finite_r, L = posterior_summary(r_grid, logL)
 
     return (
         r_best,

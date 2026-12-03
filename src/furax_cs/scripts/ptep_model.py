@@ -24,6 +24,7 @@ from furax_cs import (
     multires_clusters,
     sanitize_mask_name,
 )
+from furax_cs.linear_solver import LINEAR_SOLVER_CHOICES, linear_solver_config
 from furax_cs.logging_utils import info, success
 from jax_healpy.clustering import get_cutout_from_mask
 from tqdm import tqdm
@@ -198,6 +199,14 @@ EXAMPLES:
         default=1e-16,
         help="Relative tolerance for optimizer convergence",
     )
+    parser.add_argument(
+        "--linear-solver",
+        type=str,
+        default="cg",
+        choices=LINEAR_SOLVER_CHOICES,
+        help="Solver for (A^T N^-1 A) s = A^T N^-1 d: 'cg' (furax default conjugate gradient) "
+        "or 'block' (direct inversion of the per-pixel blocks).",
+    )
     return parser.parse_args()
 
 
@@ -333,32 +342,33 @@ def main():
 
     # Save results and mask
     if not args.best_only:
-        start_time = perf_counter()
-        if args.vmap_batch == 1:
-            # Serial for-loop: JIT a single run at a time
-            single_run_jit = jax.jit(single_run)
-            results_list = list(
-                tqdm(
-                    [
-                        single_run_jit(i)
-                        for i in range(args.seed_start, args.seed_start + nb_noise_sim)
-                    ],
-                    desc="Running noise simulations",
+        with linear_solver_config(args.linear_solver):
+            start_time = perf_counter()
+            if args.vmap_batch == 1:
+                # Serial for-loop: JIT a single run at a time
+                single_run_jit = jax.jit(single_run)
+                results_list = list(
+                    tqdm(
+                        [
+                            single_run_jit(i)
+                            for i in range(args.seed_start, args.seed_start + nb_noise_sim)
+                        ],
+                        desc="Running noise simulations",
+                    )
                 )
-            )
-            results = jax.tree.map(lambda *xs: jnp.stack(xs), *results_list)
-        else:
-            # Batched vmap: for-loop of JIT'd vmaps, each processing vmap_batch sims
-            vmapped_run_jit = jax.jit(jax.vmap(single_run))
-            seeds = list(range(args.seed_start, args.seed_start + nb_noise_sim))
-            batches = []
-            for i in tqdm(
-                range(0, nb_noise_sim, args.vmap_batch), desc="Running noise simulations"
-            ):
-                batch_seeds = jnp.array(seeds[i : i + args.vmap_batch])
-                batches.append(vmapped_run_jit(batch_seeds))
-            results = jax.tree.map(lambda *xs: jnp.concatenate(xs, axis=0), *batches)
-        jax.tree.map(lambda x: x.block_until_ready(), results)
+                results = jax.tree.map(lambda *xs: jnp.stack(xs), *results_list)
+            else:
+                # Batched vmap: for-loop of JIT'd vmaps, each processing vmap_batch sims
+                vmapped_run_jit = jax.jit(jax.vmap(single_run))
+                seeds = list(range(args.seed_start, args.seed_start + nb_noise_sim))
+                batches = []
+                for i in tqdm(
+                    range(0, nb_noise_sim, args.vmap_batch), desc="Running noise simulations"
+                ):
+                    batch_seeds = jnp.array(seeds[i : i + args.vmap_batch])
+                    batches.append(vmapped_run_jit(batch_seeds))
+                results = jax.tree.map(lambda *xs: jnp.concatenate(xs, axis=0), *batches)
+            jax.tree.map(lambda x: x.block_until_ready(), results)
         end_time = perf_counter()
         min_bd, max_bd = results["beta_dust"].min(), results["beta_dust"].max()
         min_td, max_td = results["temp_dust"].min(), results["temp_dust"].max()
