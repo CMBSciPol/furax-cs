@@ -4,6 +4,7 @@ import matplotlib.pyplot as plt
 import scienceplots  # noqa: F401
 from furax_cs.data.instruments import get_instrument
 
+from ..linear_solver import linear_solver_config
 from ..logging_utils import (
     error,
     warning,
@@ -116,22 +117,24 @@ def run_analysis() -> int | None:
             combine_kw = args.name[0] if args.name else "COMBINED"
             names = None  # name is used as combine_kw, not per-entry
 
-        return run_snapshot(
-            matched_results,
-            nside,
-            instrument,
-            args.output_parquet,
-            flags,
-            args.max_iterations,
-            args.solver,
-            noise_selection=args.noise_selection,
-            sky_tag=args.sky,
-            skip_images=args.no_images,
-            max_ns=args.max_ns,
-            combine_kw=combine_kw,
-            names=names,
-            max_size=args.max_size,
-        )
+        with linear_solver_config(args.linear_solver):
+            return run_snapshot(
+                matched_results,
+                nside,
+                instrument,
+                args.output_parquet,
+                flags,
+                args.max_iterations,
+                args.solver,
+                noise_selection=args.noise_selection,
+                sky_tag=args.sky,
+                skip_images=args.no_images,
+                max_ns=args.max_ns,
+                combine_kw=combine_kw,
+                names=names,
+                max_size=args.max_size,
+                r_range=(args.r_grid[0], args.r_grid[1], int(args.r_grid[2])),
+            )
 
     if args.subcommand == "plot":
         from pathlib import Path

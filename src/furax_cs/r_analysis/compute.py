@@ -9,12 +9,13 @@ from typing import Any, Union
 import healpy as hp
 import jax.numpy as jnp
 import numpy as np
-from furax._instruments.sky import FGBusterInstrument, get_sky
+from furax._instruments.sky import FGBusterInstrument
 from furax.obs.stokes import Stokes
 from jax_healpy.clustering import combine_masks
 from jaxtyping import Array
 from tqdm import tqdm
 
+from ..data.generate_maps import get_pysm_sky
 from ..logging_utils import format_residual_flags, hint, info, warning
 from .caching import atomic_save_results, compute_w
 from .r_estimate import estimate_r
@@ -267,6 +268,7 @@ def compute_group(
     max_iter: int = 100,
     noise_selection: str = "min-value",
     sky_tag: str = "c1d0s0",
+    r_range: tuple[float, float, int] = (-0.005, 0.005, 1000),
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]] | None:
     """Process a group of folders for given run indices.
 
@@ -281,6 +283,8 @@ def compute_group(
         max_iter: Maximum iterations for W computation if not cached. Defaults to 100.
         noise_selection: Noise selection strategy for parameter maps. Defaults to "min-value".
         sky_tag: Sky model tag to use for true parameters. Defaults to "c1d0s0".
+        r_range: (r_min, r_max, n_points) of the r grid of the likelihood on r.
+            Defaults to (-0.005, 0.005, 1000).
 
     Returns:
         A tuple (cmb_pytree, cl_pytree, r_pytree, residual_pytree, plotting_data) if successful,
@@ -389,7 +393,7 @@ def compute_group(
         patches_map = combine_masks(patches_list, indices_list, nside)
 
         # Get True Parameters
-        sky = get_sky(nside=nside, tag=sky_tag)
+        sky = get_pysm_sky(nside, sky_tag)
         # Assuming standard FURAX sky components: CMB (0), Dust (1), Synchrotron (2)
         true_params = {
             "beta_dust": sky.components[1].mbb_index.value,
@@ -484,7 +488,16 @@ def compute_group(
             cl_bb_r1,
             cl_bb_lens,
             cl_bb_obs,
-        ) = estimate_r(cl_for_r, nside, noise_for_r, f_sky, is_cl_obs=is_full_sky)
+        ) = estimate_r(
+            cl_for_r,
+            nside,
+            noise_for_r,
+            f_sky,
+            is_cl_obs=is_full_sky,
+            r_min=r_range[0],
+            r_max=r_range[1],
+            n_points=r_range[2],
+        )
         info(f"r estimation: {r_best:.4f} +{sigma_r_pos:.4f} -{sigma_r_neg:.4f}")
 
     # Build output pytrees
@@ -544,6 +557,7 @@ def compute_all(
     titles: dict[str, str] | None = None,
     noise_selection: str = "min-value",
     sky_tag: str = "c1d0s0",
+    r_range: tuple[float, float, int] = (-0.005, 0.005, 1000),
 ) -> OrderedDict[
     str, tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]
 ]:
@@ -559,6 +573,8 @@ def compute_all(
         titles: Dictionary mapping keywords to title strings. Defaults to None.
         noise_selection: Noise selection strategy for parameter maps. Defaults to "min-value".
         sky_tag: Sky model tag to use for true parameters. Defaults to "c1d0s0".
+        r_range: (r_min, r_max, n_points) of the r grid of the likelihood on r.
+            Defaults to (-0.005, 0.005, 1000).
 
     Returns:
         OrderedDict keyed by title with values:
@@ -588,6 +604,7 @@ def compute_all(
             solver_name=solver_name,
             noise_selection=noise_selection,
             sky_tag=sky_tag,
+            r_range=r_range,
         )
 
         if result is not None:

@@ -37,6 +37,70 @@ from .instruments import get_instrument
 
 SkyType: TypeAlias = dict[str, Stokes]
 
+_PRESET_PATTERN = re.compile(r"[a-z]+\d+")
+
+
+def split_sky_presets(tag: str) -> list[str]:
+    """Split a sky tag into PySM preset strings, e.g. ``"c1d10s5"`` -> ``["c1", "d10", "s5"]``.
+
+    Tags made only of two-character presets (``"c1d1s1"``) give the same list as the
+    two-character split of furax ``get_sky``. Tags that do not consist of presets fall back to
+    that two-character split.
+    """
+    presets = _PRESET_PATTERN.findall(tag)
+    if "".join(presets) == tag:
+        return presets
+    return [tag[i : i + 2] for i in range(0, len(tag), 2)]
+
+
+def _is_two_char_tag(tag: str) -> bool:
+    return all(len(p) == 2 for p in split_sky_presets(tag))
+
+
+def get_pysm_sky(nside: int, tag: str):
+    """PySM sky of a tag, accepting presets longer than two characters (``d10``, ``s5``)."""
+    if _is_two_char_tag(tag):
+        return get_sky(nside, tag)
+    import pysm3
+
+    return pysm3.Sky(nside, preset_strings=split_sky_presets(tag))
+
+
+def _observation_maps(
+    instrument, nside: int, tag: str, noise_ratio: float, key: PRNGKeyArray | None
+) -> np.ndarray:
+    """Noise-free (or noisy) frequency maps (n_freq, 3, npix) in uK_CMB, delta bandpasses.
+
+    Two-character tags go through furax ``get_observation``. Longer presets use the same
+    recipe with ``pysm3.Sky`` directly; only noise-free maps are supported for them.
+    """
+    if _is_two_char_tag(tag):
+        stokes_obs = get_observation(
+            instrument,
+            nside=nside,
+            tag=tag,
+            noise_ratio=noise_ratio,
+            key=key,
+            stokes_type="IQU",
+            unit="uK_CMB",
+        )
+        return np.stack(
+            [np.array(stokes_obs.i), np.array(stokes_obs.q), np.array(stokes_obs.u)], axis=1
+        )
+    if noise_ratio > 0:
+        raise NotImplementedError(
+            f"Noisy cached maps are not supported for tag {tag!r}; noise is drawn in the fits."
+        )
+    import pysm3.units as pu
+
+    pysm_sky = get_pysm_sky(nside, tag)
+    maps = []
+    for freq in np.asarray(instrument.frequency):
+        emission = pysm_sky.get_emission(freq * pu.GHz)
+        emission = emission.to(pu.uK_CMB, equivalencies=pu.cmb_equivalencies(freq * pu.GHz))
+        maps.append(np.asarray(emission.value, dtype=np.float64))
+    return np.stack(maps, axis=0)
+
 
 def compute_Cl_from_camb(r: float, which: str = "total", lmax: int = 2000) -> np.ndarray:
     """Compute CMB power spectra from CAMB.
@@ -63,6 +127,10 @@ def compute_Cl_from_camb(r: float, which: str = "total", lmax: int = 2000) -> np
         max_l_tensor=lmax,
         max_eta_k_tensor=18000,
         parameterization="tensor_param_indeptilt",
+        # camb >= 2.0.4 rejects tensor_param_indeptilt with nt=None (inflation consistency);
+        # InitPower is replaced below by a power law with nt = 0 anyway.
+        nt=0,
+        ntrun=0,
     )
     cosmo_params.set_for_lmax(lmax, lens_potential_accuracy=1)
     cosmo_params.WantTensors = True
@@ -162,8 +230,8 @@ def parse_sky_tag(sky: str) -> tuple[str | None, str]:
         fg_tag = sky.replace(cmb_tag, "")
         return cmb_tag, fg_tag
 
-    # Legacy 2-char parsing
-    tags = [sky[i : i + 2] for i in range(0, len(sky), 2)]
+    # Preset parsing (two-character presets give the legacy two-character split)
+    tags = split_sky_presets(sky)
     cmb_tags = [t for t in tags if t.startswith("c")]
     if cmb_tags:
         cmb_tag = cmb_tags[0]
@@ -251,7 +319,7 @@ def save_to_cache(
             from ..kmeans_clusters import kmeans_clusters as _kmeans_clusters
 
             npix = 12 * nside**2
-            pysm_sky = get_sky(nside, base_sky)
+            pysm_sky = get_pysm_sky(nside, base_sky)
             cmb_arr = np.array(pysm_sky.components[0].map.to_value())  # (3, npix)
             dust_arr = np.array(pysm_sky.components[1].get_emission(160 * u.GHz))  # (3, npix)
             sync_arr = np.array(pysm_sky.components[2].get_emission(20 * u.GHz))  # (3, npix)
@@ -338,20 +406,8 @@ def save_to_cache(
         # If we have custom CMB, we treat the rest as the "furax" sky
         tag_to_use = fg_tag if custom_cmb_map is not None else sky
 
-        stokes_obs = get_observation(
-            instrument,
-            nside=nside,
-            tag=tag_to_use,
-            noise_ratio=noise_ratio,
-            key=key,
-            stokes_type="IQU",
-            unit="uK_CMB",
-        )
-
-        # Convert Stokes PyTree to numpy array (n_freq, 3, n_pix)
-        freq_maps = np.stack(
-            [np.array(stokes_obs.i), np.array(stokes_obs.q), np.array(stokes_obs.u)], axis=1
-        )
+        # Frequency maps as a numpy array (n_freq, 3, n_pix)
+        freq_maps = _observation_maps(instrument, nside, tag_to_use, noise_ratio, key)
 
         if custom_cmb_map is not None:
             # Add custom CMB (broadcasting over frequencies)
@@ -521,7 +577,7 @@ def save_cmb_map(nside: int, sky: str = "c1d0s0") -> Float[Array, "3 npix"]:
             # Use default seed=0 to match save_to_cache default
             freq_maps = generate_custom_cmb(r_val, nside, seed=0)
         else:
-            sky_obj = get_sky(nside, sky)
+            sky_obj = get_pysm_sky(nside, cmb_tag)
             freq_maps = sky_obj.components[0].map.to_value()
 
         with open(cache_file, "wb") as f:
@@ -963,6 +1019,8 @@ def generate_needed_maps(
 
 
 def main():
+    # float64 maps: furax get_observation builds jnp arrays, truncated to float32 without x64
+    jax.config.update("jax_enable_x64", True)
     parser = argparse.ArgumentParser(
         description="Generate cached frequency maps for CMB component separation"
     )
